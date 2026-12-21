@@ -72,8 +72,8 @@
                4  Temporary ASP.NET Files: new .compiled / App_Web_*.dll
                   runtime-compilation artifacts (correlate with vbc.exe)
                5  IIS web logs: exploit URL shapes (length >259, Unicode
-                  homoglyphs, VB compiler syntax, cookieless (X(/(S( + ..,
-                  /.../ padding, WinSxS/aspnet_webadmin, X-Marker,
+                  homoglyphs, VB compiler syntax, .. / %2e 3+-dot path
+                  padding, WinSxS/aspnet_webadmin, X-Marker,
                   read-back GETs of o_[6].txt, no User-Agent) plus an
                   iis2bleed (CVE-2026-145705) 206 / win32-998 pass
                6  Application 1316 ViewState verification failures (catches
@@ -122,7 +122,8 @@
                 key theft is exfil-only and may surface much later. If a
                 server was unpatched at any point after 2026-12-08, treat
                 its machine keys as compromised and rotate them.
-                The IOC hash list below is a snapshot of 2026-12-13 -
+                The IOC hash list below is a snapshot of 2026-12-13
+                (re-synced 2026-12-19) -
                 re-sync from github.com/huntresslabs/threat-intel
                 (20261210_IoC_NemesIIS.csv) and github.com/sophoslabs/IoCs
                 (NemesIIS_IOCs_Dec2026.csv) before rerunning weeks later.
@@ -376,8 +377,10 @@ $huntScript = {
         @{ R = 'encodedcommand|-enc\b';                     Sev = 'MEDIUM'; Note = 'encoded PowerShell command line' }
         @{ R = 'InstalledUICulture|SecurityCenter2';        Sev = 'MEDIUM'; Note = 'EtherSnake host-profiling query (ANY.RUN 2026-12-17)' }
     )
-    # Cheap prefilter so most events are skipped without a full parse
-    $prefilter = 'w3wp\.exe|NEMESIIS|machineKey|validationKey|decryptionKey|AutoGen|o_[a-z0-9]{6}\.txt|KB\d+\.tmp|godpotato|sweetpotato|net(\.exe)?\s+stop\s+.*?(mssql|mysql)|urlcache|AWS_ACCESS_KEY_ID|connectionString|DATABASE_URL|pythonw?\.exe'
+    # Cheap prefilter so most events are skipped without a full parse.
+    # Also covers the clChecks whose trigger word is not already implied by w3wp/python in
+    # the message (multi-hop chains only show the direct parent process name).
+    $prefilter = 'w3wp\.exe|NEMESIIS|machineKey|validationKey|decryptionKey|AutoGen|o_[a-z0-9]{6}\.txt|KB\d+\.tmp|godpotato|sweetpotato|net(\.exe)?\s+stop\s+.*?(mssql|mysql)|urlcache|AWS_ACCESS_KEY_ID|connectionString|DATABASE_URL|pythonw?\.exe|set /a \d{4}\+\d{4}|InstalledUICulture|SecurityCenter2|encodedcommand'
 
     $total4688 = 0
     $clSeen = 0
@@ -409,17 +412,17 @@ $huntScript = {
                 $msg = $e.Message
                 if ($msg -notmatch $prefilter) { continue }
 
-                # Parse New Process / Parent Process / Command Line from the message
-                $child = ''; $parent = ''; $cl = ''; $section = ''
+                # Parse New Process / Parent Process / Command Line from the message.
+                # Real 4688 field lines are "New Process Name:" / "Creator Process Name:"
+                # (under "Process Information:" / "Parent Process Information:" headers),
+                # so match the field names anchored at line start. The anchor also stops a
+                # Command Line value containing that literal text from hijacking the capture
+                # (the Command Line line precedes the Parent Process Information section).
+                $child = ''; $parent = ''; $cl = ''
                 foreach ($l in ($msg -split "`r?`n")) {
-                    if ($l -match 'New Process:') { $section = 'new' }
-                    elseif ($l -match 'Parent Process:') { $section = 'parent' }
-                    elseif ($l -match 'Process Name:\s*(.+)$') {
-                        $v = $Matches[1].Trim()
-                        if ($section -eq 'new' -and -not $child) { $child = $v }
-                        elseif ($section -eq 'parent' -and -not $parent) { $parent = $v }
-                    }
-                    elseif ($l -match 'Command Line:\s*(.+)$') { if (-not $cl) { $cl = $Matches[1].Trim() } }
+                    if ($l -match '^\s*New Process Name:\s*(.+)$') { if (-not $child) { $child = $Matches[1].Trim() } }
+                    elseif ($l -match '^\s*Creator Process Name:\s*(.+)$') { if (-not $parent) { $parent = $Matches[1].Trim() } }
+                    elseif ($l -match '^\s*Command Line:\s*(.+)$') { if (-not $cl) { $cl = $Matches[1].Trim() } }
                 }
                 $childLeaf  = [System.IO.Path]::GetFileName($child).ToLower()
                 $parentLeaf = [System.IO.Path]::GetFileName($parent).ToLower()
@@ -479,8 +482,11 @@ $huntScript = {
     # A URL match is an ATTEMPT, not proof of success: code can run under 404/500.
     $logRoot = 'C:\inetpub\logs\LogFiles'
     if (Test-Path $logRoot) {
+        # Newest first: Get-ChildItem returns name order, so without sorting the 30-file
+        # cap would silently drop the recent logs of later sites on multi-site servers.
         $logFiles = Get-ChildItem -Path $logRoot -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge $cutoff } |
+            Sort-Object LastWriteTime -Descending |
             Select-Object -First 30
 
         $urlPatterns = @(
@@ -619,7 +625,8 @@ $huntScript = {
             $actionText = (($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join ' | ')
             $flags = @()
             if ($t.TaskPath -match 'DeviceHealth') { $flags += 'masquerades \Microsoft\Windows\DeviceHealth folder' }
-            if ($t.TaskName -match 'MicrosoftEdgeUpdateTask') { $flags += 'Edge-update miner task pattern' }
+            # Never flag the legitimate Edge updater tasks (MachineCore / MachineUA)
+            if ($t.TaskName -match 'MicrosoftEdgeUpdateTask' -and $t.TaskName -notmatch 'MachineCore$|MachineUA$') { $flags += 'Edge-update miner task pattern' }
             if ($actionText -match 'MSBuild|csc\.exe|project\.xml|netsvc|certutil|powershell|svchost|xmr') { $flags += 'suspicious action' }
             if ($flags) {
                 Add-Finding 'HIGH' 'ScheduledTask' "$($t.TaskPath)$($t.TaskName)  (created $($t.CreationDate))  [$($flags -join '; ')]  action: $actionText"
@@ -679,7 +686,11 @@ $huntScript = {
     # ---------- 9. New local users / hidden admins ----------
     try {
         $localUsers = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' -ErrorAction Stop)
-        $adminNames = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+        # Compare on the leaf name: group members may be qualified (BUILTIN\Administrators,
+        # DOMAIN\user) while Win32_UserAccount.Name is never qualified
+        $adminNames = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
+            ForEach-Object { ([System.IO.Path]::GetFileName([string]$_.Name)).Trim() } |
+            Where-Object { $_ -ne '' })
         foreach ($u in $localUsers) {
             if ($u.WhenCreated -lt $cutoff) { continue }
             $isAdmin = $adminNames -contains $u.Name

@@ -20,6 +20,7 @@ The script is **strictly read-only** on the targets: only event logs, files, sch
 - [Output](#output)
 - [Prerequisites](#prerequisites)
 - [Caveats](#caveats)
+- [Changelog](#changelog)
 - [Keeping the embedded IoCs fresh](#keeping-the-embedded-iocs-fresh)
 - [References](#references)
 - [Disclaimer](#disclaimer)
@@ -45,12 +46,12 @@ Read-only IOA hunt over a configurable time window.
 
 | # | Check | Catches |
 |---|---|---|
-| 0 | **Worm IOCs** — all servers, even without IIS (the worm is self-propagating) | `WinDefUpd`/`WinDefUpdBoot` scheduled tasks (any age, state + principal + action captured), `iis.exe`/`iisadmin.exe`/`dll.exe`/`dllhost.exe` droppers (outside System32/SysWOW64) in Temp/ProgramData/Users\Public/System32/SysWOW64, Defender `IISNemes`/`Convagent` detections (MS advisory 2026-12-15) |
+| 0 | **Worm IOCs** — all servers, even without IIS (the worm is self-propagating) | `WinDefUpd`/`WinDefUpdBoot` scheduled tasks (any age, state + principal + action captured), `iis.exe`/`iisadmin.exe`/`dll.exe` droppers in Temp/ProgramData/Users\Public/System32/SysWOW64, `dllhost.exe` only **outside** System32/SysWOW64 (legitimate there), Defender `IISNemes`/`Convagent` detections (MS advisory 2026-12-15) |
 | 1 | Temp artifact hunt | `o_[6].txt`, `KB*.tmp`, `nmx_/nem_<8hex>.txt`, literal `o`/`e` files, `gp.exe`, `m15.dll`, `netsvc`/`svchost` in Temp, GodPotato/SweetPotato, `EdgeComponentStaging*` (contents collected for the IoC hash match + live `pythonw`/`python`-from-staging process check = running EtherSnake implant); content scan for `NEMESIIS` / machineKey markers |
 | 2 | 4688 lineage (works **without** command-line auditing) | `w3wp.exe` spawning `vbc.exe` (compiler footprint), `cmd`, `certutil`, `powershell`, `msbuild`/`csc`, …; `pythonw`/`python` spawning `cmd`/`powershell` (EtherSnake host-profiling pattern) |
 | 3 | 4688 command lines (only if auditing is on) | `NEMESIIS` markers, machineKey/AutoGenKeys searches, AWS key / connection-string sweeps, `set /a` canary, `certutil -urlcache`, `net stop mssql`, `InstalledUICulture`/`SecurityCenter2` profiling queries (EtherSnake) |
 | 4 | Temporary ASP.NET Files | new `.compiled` / `App_Web_*.dll` runtime-compilation artifacts |
-| 5 | IIS web logs | exploit URL shapes: length > 259, Unicode homoglyphs, VB compiler syntax, cookieless/`..` padding, `X-Marker`, read-back GETs of `o_[6].txt`, no User-Agent; plus the iis2bleed (CVE-2026-145705) 206/win32-998 pass |
+| 5 | IIS web logs | exploit URL shapes: length > 259, Unicode homoglyphs, VB compiler syntax, `..`/`%2e` 3+-dot path padding, `X-Marker`, read-back GETs of `o_[6].txt`, no User-Agent; plus the iis2bleed (CVE-2026-145705) 206/win32-998 pass |
 | 6 | Application 1316 | ViewState verification failures — forged-ViewState attempts, even on patched servers |
 | 7 | Webroot files | new `.aspx/.ashx/.asmx` under `C:\inetpub`, **CreationTime-aware** (catches backdated webshells), `_vti_<6hex>.aspx` and `win_upd.aspx` patterns |
 | 8 | Persistence | `MicrosoftEdgeUpdateTask<4hex>` + `MicrosoftEdgeUpdate.cmd`/`.vbs` launchers (**EtherSnake — exact IOC names, any age**, also searched in `C:\ProgramData` / `C:\Windows\Temp` for the install-folder copy; the anchored task pattern does not match the legitimate `MicrosoftEdgeUpdateTaskMachineCore/UA`), new scheduled tasks (`DeviceHealth` masquerade, `MSBuild`/`csc` actions), new Startup files, `C:\ProgramData\netsvc` |
@@ -97,7 +98,7 @@ Any `HIGH` finding → treat the server as compromised: **isolate, preserve logs
 
 ## Output
 
-CSV with **one row per finding** (`ComputerName, Severity, Category, Detail`) plus **one `STATUS`/`Summary` row per server** (e.g. `4 finding(s) (H:2 M:1 L:1) [worm: clear] -> treat as potentially compromised: ...`) and **one `WormSummary` row per reached server** — `HIGH` with up to 10 worm-indicator details on a hit, or `-` / `no worm indicators (Dec 15 advisory) found` when clean (skipped only when the connection fails). The `STATUS` row is suffixed `[WORM: self-propagating NemesIIS worm indicators present - isolate host, assume lateral spread]` on worm hits and `[worm: clear]` otherwise. Servers without IIS: `N/A (no IIS)` status (checks 1–13 skipped) — check 0 and the `WormSummary` row still run. Per category at most 15 detail rows are exported (the rest is counted in the status), so the CSV stays bounded.
+CSV with **one row per finding** (`ComputerName, Severity, Category, Detail`) plus **one `STATUS`/`Summary` row per server** (e.g. `4 finding(s) (H:2 M:1 L:1) [worm: clear] -> treat as potentially compromised: ...`) and **one `WormSummary` row per reached server** — `HIGH` with up to 10 worm-indicator details on a hit, or `-` / `no worm indicators (Dec 15 advisory) found` when clean (skipped only when the connection fails). The `STATUS` row is suffixed `[WORM: self-propagating NemesIIS worm indicators present - isolate host, assume lateral spread]` on worm hits and `[worm: clear]` otherwise. Servers without IIS: `N/A (no IIS)` status (checks 1–13 skipped) — check 0 and the `WormSummary` row still run. Per category at most 15 detail rows are exported — categories with more hits are truncated (the `STATUS` counts reflect the exported rows), so the CSV stays bounded.
 
 **Example** (clean server, 14-day window):
 
@@ -121,6 +122,27 @@ WEB01     -         WormSummary    no worm indicators (Dec 15 advisory) found
 
 - **"No indicators" does not prove the machine keys are safe.** Key theft is exfil-only and may surface much later. If a server was unpatched at any point after **2026-12-08**, treat its machine keys as compromised and rotate them.
 - **EtherSnake C2 is invisible to this local hunt.** Its C2 address lives in an Ethereum smart contract (`0xe2204a0869ace9db931fb79730ae9fa867a67de8`, owner wallet `0x9273...844e`) and rotates on-chain — known values: `plexmex1bcd.tech` → `proxy2.plexmex1bcd.tech` (switched 2026-12-10), delivery servers `45.86.68.64` / `68.164.5.179`. Hunt your **DNS / NetFlow logs from 2026-12-09** for the domain, both IPs, or a Python process resolving multiple public Ethereum RPC providers in a short window (the implant polls ~every 5 min). Blocklisting the known domains only buys hours, not days.
+
+## Changelog
+
+### 2026-12-21
+
+Fixes to the hunt (full review of the script; everything else verified as working):
+
+- **4688 lineage parser (checks 2/2b — critical)**: the parser matched section markers that do not exist in real 4688 events (`New Process:` / `Parent Process:`); the actual fields are `New Process Name:` / `Creator Process Name:` under `Process Information:` / `Parent Process Information:`. Child and parent were therefore **never** captured, so the `w3wp.exe` and python lineage checks — the only part of the hunt that works **without** command-line auditing — silently never fired, and check 3 printed `unknown process`. The parser now reads the real field names, anchored at line start, which also prevents a `Command Line` value containing that literal text from hijacking the capture (the Command Line line precedes the Parent Process Information section).
+- **Check 5 (IIS web logs)**: in-window log files are now sorted by `LastWriteTime` (newest first) before the 30-file cap — in name order, recent logs of later sites could be silently dropped on multi-site servers.
+- **Check 8 (persistence)**: the "Edge-update miner task pattern" flag on new scheduled tasks no longer fires on the legitimate `MicrosoftEdgeUpdateTaskMachineCore` / `MachineUA` tasks.
+- **4688 prefilter**: added the math canary, `InstalledUICulture`/`SecurityCenter2` and `encodedcommand`, so multi-hop process chains (an event shows only the direct parent) can no longer bypass the command-line checks.
+- **Check 9 (new local users)**: Administrators membership is compared on the leaf name — qualified group-member names (`BUILTIN\...`, `DOMAIN\...`) were previously missed.
+
+Documentation accuracy (no detection behavior changed):
+
+- **Check 0 row**: the System32/SysWOW64 exclusion applies only to `dllhost.exe` (the legitimate binary); `iis.exe` / `iisadmin.exe` / `dll.exe` are also flagged **inside** System32/SysWOW64.
+- **Check 5 row + script header**: removed the cookieless `(X(/(S(` claim — no such pattern is implemented in check 5; re-add code **and** docs once a confirmed exploit request sample validates the regex.
+- **Output paragraph**: hits beyond the 15-row per-category cap are truncated, not counted in the `STATUS` row.
+- **Script header**: clarified the IoC list dates (snapshot 2026-12-13, re-synced 2026-12-19 — matching check 13).
+
+Not changed (deliberately): the check-5 URL-pattern separator classes (`%20` / literal `.` variants) await verification against the actual NemesIIS request format; per-category hit totals are still not surfaced in the `STATUS` row.
 
 ## Keeping the embedded IoCs fresh
 
