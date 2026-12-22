@@ -48,7 +48,7 @@ Read-only IOA hunt over a configurable time window.
 |---|---|---|
 | 0 | **Worm IOCs** — all servers, even without IIS (the worm is self-propagating) | `WinDefUpd`/`WinDefUpdBoot` scheduled tasks (any age, state + principal + action captured), `iis.exe`/`iisadmin.exe`/`dll.exe` droppers in Temp/ProgramData/Users\Public/System32/SysWOW64, `dllhost.exe` only **outside** System32/SysWOW64 (legitimate there), Defender `IISNemes`/`Convagent` detections (MS advisory 2026-12-15) |
 | 1 | Temp artifact hunt | `o_[6].txt`, `KB*.tmp`, `nmx_/nem_<8hex>.txt`, literal `o`/`e` files, `gp.exe`, `m15.dll`, `netsvc`/`svchost` in Temp, GodPotato/SweetPotato, `EdgeComponentStaging*` (contents collected for the IoC hash match + live `pythonw`/`python`-from-staging process check = running EtherSnake implant); content scan for `NEMESIIS` / machineKey markers |
-| 2 | 4688 lineage (works **without** command-line auditing) | `w3wp.exe` spawning `vbc.exe` (compiler footprint), `cmd`, `certutil`, `powershell`, `msbuild`/`csc`, …; `pythonw`/`python` spawning `cmd`/`powershell` (EtherSnake host-profiling pattern) |
+| 2 | 4688 lineage (works **without** command-line auditing) | `w3wp.exe` spawning `vbc.exe` (compiler footprint), `cmd`, `certutil`, `powershell`, `msbuild`/`csc`, …; `pythonw`/`python` spawning `cmd`/`powershell` (EtherSnake host-profiling pattern). Event fields are read from the **language-neutral Event XML** (`NewProcessName` / `ParentProcessName` / `CommandLine`), with the English message text as fallback — works on non-English OS locales (e.g. German) |
 | 3 | 4688 command lines (only if auditing is on) | `NEMESIIS` markers, machineKey/AutoGenKeys searches, AWS key / connection-string sweeps, `set /a` canary, `certutil -urlcache`, `net stop mssql`, `InstalledUICulture`/`SecurityCenter2` profiling queries (EtherSnake) |
 | 4 | Temporary ASP.NET Files | new `.compiled` / `App_Web_*.dll` runtime-compilation artifacts |
 | 5 | IIS web logs | exploit URL shapes: length > 259, Unicode homoglyphs, VB compiler syntax, `..`/`%2e` 3+-dot path padding, `X-Marker`, read-back GETs of `o_[6].txt`, no User-Agent; plus the iis2bleed (CVE-2026-145705) 206/win32-998 pass |
@@ -124,6 +124,10 @@ WEB01     -         WormSummary    no worm indicators (Dec 15 advisory) found
 - **EtherSnake C2 is invisible to this local hunt.** Its C2 address lives in an Ethereum smart contract (`0xe2204a0869ace9db931fb79730ae9fa867a67de8`, owner wallet `0x9273...844e`) and rotates on-chain — known values: `plexmex1bcd.tech` → `proxy2.plexmex1bcd.tech` (switched 2026-12-10), delivery servers `45.86.68.64` / `68.164.5.179`. Hunt your **DNS / NetFlow logs from 2026-12-09** for the domain, both IPs, or a Python process resolving multiple public Ethereum RPC providers in a short window (the implant polls ~every 5 min). Blocklisting the known domains only buys hours, not days.
 
 ## Changelog
+
+### 2026-12-22
+
+- **4688 lineage parser (checks 2/2b)**: event fields (`NewProcessName` / `ParentProcessName` / `CommandLine`) are now read from the **language-neutral Event XML** (`$e.ToXml()` → `EventData`) first, falling back to the English message text only when the XML fields are empty. This makes the lineage checks work on **non-English OS locales** (e.g. German, where the message reads `Neuer Prozessname:` / `Erzeugender Prozessname:` and the text-based parser silently captured nothing — false negatives on the `w3wp.exe` / python lineage). Cost is negligible: the XML parse runs only for events that already pass the cheap prefilter. (Supersedes the text-based field parsing introduced 2026-12-21, which is kept as the fallback.)
 
 ### 2026-12-21
 

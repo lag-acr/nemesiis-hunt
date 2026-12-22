@@ -412,17 +412,28 @@ $huntScript = {
                 $msg = $e.Message
                 if ($msg -notmatch $prefilter) { continue }
 
-                # Parse New Process / Parent Process / Command Line from the message.
-                # Real 4688 field lines are "New Process Name:" / "Creator Process Name:"
-                # (under "Process Information:" / "Parent Process Information:" headers),
-                # so match the field names anchored at line start. The anchor also stops a
-                # Command Line value containing that literal text from hijacking the capture
-                # (the Command Line line precedes the Parent Process Information section).
+                # Parse New Process / Parent Process / Command Line.
+                # Prefer language-neutral Event XML (works on DE + EN).
+                # Fall back to English message text only if XML fields are empty.
                 $child = ''; $parent = ''; $cl = ''
-                foreach ($l in ($msg -split "`r?`n")) {
-                    if ($l -match '^\s*New Process Name:\s*(.+)$') { if (-not $child) { $child = $Matches[1].Trim() } }
-                    elseif ($l -match '^\s*Creator Process Name:\s*(.+)$') { if (-not $parent) { $parent = $Matches[1].Trim() } }
-                    elseif ($l -match '^\s*Command Line:\s*(.+)$') { if (-not $cl) { $cl = $Matches[1].Trim() } }
+                try {
+                    $xml = [xml]$e.ToXml()
+                    $data = @{}
+                    foreach ($d in $xml.Event.EventData.Data) {
+                        if ($d.Name) { $data[$d.Name] = [string]$d.'#text' }
+                    }
+                    if ($data.ContainsKey('NewProcessName')) { $child = $data['NewProcessName'] }
+                    if ($data.ContainsKey('ParentProcessName')) { $parent = $data['ParentProcessName'] }
+                    if ($data.ContainsKey('CommandLine')) { $cl = $data['CommandLine'] }
+                }
+                catch { }
+                # English message fallback
+                if (-not $child -or -not $parent) {
+                    foreach ($l in ($msg -split "`r?`n")) {
+                        if ($l -match '^\s*New Process Name:\s*(.+)$') { if (-not $child) { $child = $Matches[1].Trim() } }
+                        elseif ($l -match '^\s*Creator Process Name:\s*(.+)$') { if (-not $parent) { $parent = $Matches[1].Trim() } }
+                        elseif ($l -match '^\s*Command Line:\s*(.+)$') { if (-not $cl) { $cl = $Matches[1].Trim() } }
+                    }
                 }
                 $childLeaf  = [System.IO.Path]::GetFileName($child).ToLower()
                 $parentLeaf = [System.IO.Path]::GetFileName($parent).ToLower()
